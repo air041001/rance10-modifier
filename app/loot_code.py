@@ -28,6 +28,47 @@ def decode(code, start, end, first_hll=False):
     return rows
 
 
+def branch_arms(body, index, positions):
+    """Return the true and false destinations after an optional jump."""
+    _, op, args = body[index]
+    if op not in (45, 46) or index + 1 == len(body):
+        return None
+    target, fallthrough = positions[args[0]], index + 1
+    arms = (target, fallthrough) if op == 46 else (fallthrough, target)
+    return tuple(positions[body[arm][2][0]] if body[arm][1] == 44 else arm for arm in arms)
+
+
+def pool_checks(body, positions, logger):
+    """Find local aa's zero-count exits while allowing equivalent comparisons."""
+    ops = [(op, args) for _, op, args in body]
+    count = [(5, []), (0, [8]), (2, [])]
+    zero = [(0, [0])]
+    conditions = [
+        (count, False), (count + [(7, [])], True),  # aa, !aa
+        (count + zero + [(24, [])], True), (zero + count + [(24, [])], True),
+        (count + zero + [(23, [])], False), (zero + count + [(23, [])], False),
+    ]
+    checks = []
+    for index in range(len(body) - 3):
+        for pattern, zero_is_true in conditions:
+            branch = index + len(pattern)
+            if branch >= len(body) or ops[index:branch] != pattern:
+                continue
+            arms = branch_arms(body, branch, positions)
+            if arms is None:
+                continue
+            empty, resume = arms if zero_is_true else arms[::-1]
+            if empty <= branch or resume - empty not in (2, 4):
+                continue
+            exit_ops = ops[empty:resume]
+            if len(exit_ops) == 4 and exit_ops[0][0] == 65 and exit_ops[1] == (48, [logger]):
+                exit_ops = exit_ops[2:]
+            if exit_ops == [(0, [0]), (47, [])]:
+                checks.append(body[index][0])
+                break
+    return checks
+
+
 def describe(ain, codepage=932):
     ordered = sorted(ain['functions'], key=lambda f: f['address'])
     by_name = {f['name']: f for f in ordered}
@@ -57,29 +98,34 @@ def describe(ain, codepage=932):
     start, end = box['address'], ends[box['index']]
     body = rows(box)
     engine.require(1000 <= end-start <= 512000, '随机宝箱代码长度无效。')
-    positions = {p for p, _, _ in body}
+    positions = {p: i for i, (p, _, _) in enumerate(body)}
     engine.require(all(args[0] in positions for _, op, args in body if op in BRANCHES),
                    '随机宝箱有跨函数分支，需要适配。')
     # Both chapter paths check their count before drawing. Insert before those
     # checks so an empty original pool can still be expanded. Later fixed/bonus
     # handling is copied intact, including the special rare-box fallback.
-    checks = []
-    pattern = [(5, []), (0, [8]), (2, []), (0, [0]), (24, [])]
-    for i in range(len(body)-9):
-        if [(op, args) for _, op, args in body[i:i+5]] != pattern:
-            continue
-        tail = body[i+5:i+12]
-        if tail[0][1] == 46 and tail[1][1] == 44 and tail[2][1] == 65 and tail[3][1] == 48 and tail[4][1:]==(0, [0]) and tail[5][1]==47:
-            checks.append(body[i][0])
-    engine.require(len(checks) == 2, '未找到两部独立的随机宝箱卡池检查。')
-    # The first path is Chapter2; verify the entry actually branches on tt[0]==2.
+    logger = by_name.get('LOG_TADA')
+    logger_index = logger['index'] if logger and logger['argc'] == 1 and logger['returned'][0] == 0 else None
+    checks = pool_checks(body, positions, logger_index)
+    engine.require(len(checks) == 2,
+                   '未找到两部独立的随机宝箱卡池检查（应匹配2处，实际%d处）。' % len(checks))
+    # Tie both insertion sites to the chapter split instead of trusting their order.
     globals_ = {g['name']: g for g in ain['globals']}
     flag = globals_.get('tt')
     cards = globals_.get('g_playerCard')
     engine.require(flag is not None and cards is not None, '随机宝箱全局对象缺失。')
     chapter = [(4, []), (0, [flag['index']]), (2, []), (0, [0]), (2, []), (0, [2]), (24, [])]
-    engine.require(any([(op, args) for _, op, args in body[i:i+7]] == chapter
-                       for i in range(min(80, len(body)-7))), '随机宝箱章节分支需要适配。')
+    chapter_split = []
+    for i in range(min(80, len(body) - len(chapter))):
+        branch = i + len(chapter)
+        if [row[1:] for row in body[i:branch]] == chapter:
+            arms = branch_arms(body, branch, positions)
+            if arms:
+                chapter_split.append(arms)
+    engine.require(len(chapter_split) == 1, '随机宝箱章节分支需要适配。')
+    chapter_two, chapter_one = chapter_split[0]
+    engine.require(chapter_two <= positions[checks[0]] < chapter_one <= positions[checks[1]],
+                   '随机宝箱卡池检查与章节入口不一致。')
     find = function('findPlayerCardFromIdExceptStock', 1, 21)
     owned = []
     for f in ordered:

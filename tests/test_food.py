@@ -97,7 +97,8 @@ class FoodTests(unittest.TestCase):
             executable = Path(folder) / 'harness.exe'
             result = subprocess.run([str(compiler), '/nologo', '/target:exe', '/platform:x64',
                 '/out:' + str(executable), '/r:System.Web.Extensions.dll', '/r:System.Core.dll', '/main:Harness',
-                str(root / 'native/FoodSelector.cs'), str(root / 'tests/native_food_harness.cs')],
+                str(root / 'native/FoodSelector.cs'), str(root / 'native/ActionNoticeException.cs'),
+                str(root / 'tests/native_food_harness.cs')],
                 capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout.decode(errors='replace'))
             result = subprocess.run([str(executable)], capture_output=True, timeout=15)

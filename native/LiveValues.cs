@@ -54,7 +54,7 @@ internal sealed class Connection : IDisposable {
     public Dictionary<string,uint> Types;
     public Connection(bool write, bool includeFood=false) {
         if (String.IsNullOrWhiteSpace(RuntimeSettings.GameDirectory))
-            throw new InvalidOperationException("请先在设置中选择游戏目录。");
+            throw new ActionNoticeException("请先在设置中选择游戏目录。");
         string game = Path.GetFullPath(Path.Combine(RuntimeSettings.GameDirectory, "Rance10.exe"));
         List<Process> processes = new List<Process>();
         foreach (Process p in Process.GetProcessesByName("Rance10")) {
@@ -65,7 +65,7 @@ internal sealed class Connection : IDisposable {
         }
         if (processes.Count != 1) {
             foreach (Process p in processes) p.Dispose();
-            throw new InvalidOperationException("请先启动同目录的兰斯10，并且只运行一个实例。");
+            throw new ActionNoticeException("请先启动同目录的兰斯10，并且只运行一个实例。");
         }
         Process = processes[0];
         try {
@@ -91,7 +91,7 @@ internal sealed class Connection : IDisposable {
     }
     internal void VerifyScript(GlobalsPage page) {
         byte[] bounds = Read(page.Context+140,8);
-        if(bounds==null)throw new InvalidOperationException("游戏正在切换进度，请稍后重试。");
+        if(bounds==null)throw new ActionNoticeException("游戏正在切换进度，请稍后重试。");
         uint start=BitConverter.ToUInt32(bounds,0),end=BitConverter.ToUInt32(bounds,4);
         if(start<0x10000 || end<=start || end-start!=Profile.CodeLength)
             throw new InvalidOperationException("运行中的脚本和所选游戏目录不同，请重新启动该目录的游戏。");
@@ -246,7 +246,7 @@ internal static class Engine {
         GlobalsPage currentGlobals = globalPages.Values.First();
         c.VerifyScript(currentGlobals);
         if (!SameGlobals(CheckGlobals(c, currentGlobals.Owner), currentGlobals))
-            throw new InvalidOperationException("游戏正在切换进度，请稍后刷新状态。");
+            throw new ActionNoticeException("游戏正在切换进度，请稍后刷新状态。");
         var hits = new Dictionary<uint, LiveObject>();
         foreach (uint owner in playerOwners) {
             LiveObject value = CheckObject(c, owner, currentGlobals, bonus);
@@ -257,7 +257,7 @@ internal static class Engine {
                 "已连接游戏，暂时无法读取当前数值。请等画面稳定后刷新状态，无需保存。" :
                 "当前进度存在多个数据对象，本次未修改。请稍后刷新状态。");
         LiveObject verified = Confirm(c, hits.Values.First());
-        if (verified == null) throw new InvalidOperationException("游戏状态发生变化，请稍后刷新状态。");
+        if (verified == null) throw new ActionNoticeException("游戏状态发生变化，请稍后刷新状态。");
         return verified;
     }
 
@@ -267,9 +267,9 @@ internal static class Engine {
             LiveObject food = Locate(c, false);
             LiveObject bonus = Locate(c, true);
             if (!SameGlobals(food.Globals, bonus.Globals))
-                throw new InvalidOperationException("游戏正在切换进度，请稍后刷新。");
+                throw new ActionNoticeException("游戏正在切换进度，请稍后刷新。");
             food = Confirm(c, food); bonus = Confirm(c, bonus);
-            if (food == null || bonus == null) throw new InvalidOperationException("游戏状态发生变化，请刷新。");
+            if (food == null || bonus == null) throw new ActionNoticeException("游戏状态发生变化，请刷新。");
             int[] oldFood = (int[])food.Values.Clone(), oldBonus = (int[])bonus.Values.Clone();
             int writes = 0;
             BattlePage battle=null;
@@ -290,7 +290,7 @@ internal static class Engine {
                 int field = targetBonus || action == "fillfriend3" ? 2 : 0;
                 int value = 3;
                 if (action == "addpoints") {
-                    if (amount < 1 || amount > 50) throw new InvalidOperationException("每次增加1到50点。");
+                    if (amount < 1 || amount > 50) throw new ActionNoticeException("每次增加1到50点。");
                     value = checked(target.Values[2] + amount);
                 } else if (action == "setpoints") value = amount;
                 else if (action == "verify-write") value = target.Values[field];
@@ -299,10 +299,10 @@ internal static class Engine {
                 // points. Refill never reduces that independent resource.
                 if (action == "fillfriend3") value = Math.Max(value, target.Values[field]);
                 if (targetBonus && (value < target.Values[2] || value > 100))
-                    throw new InvalidOperationException("总点数只能增加，最高100；当前总点数为" + target.Values[2] + "。");
+                    throw new ActionNoticeException("总点数只能增加，最高100；当前总点数为" + target.Values[2] + "。");
                 LiveObject fresh = Confirm(c, target);
                 if (fresh == null || !fresh.Values.SequenceEqual(target.Values))
-                    throw new InvalidOperationException("游戏数值正在变化，本次未修改。请刷新后重试。");
+                    throw new ActionNoticeException("游戏数值正在变化，本次未修改。请刷新后重试。");
                 UIntPtr written;
                 int actualField=c.Profile.Fields[targetBonus?"PartyBonusSwitcher":"PlayerCommonParam"][field];
                 if (!Native.WriteProcessMemory(c.Handle, new IntPtr((long)(fresh.Data + (uint)(actualField * 4))),
@@ -379,7 +379,7 @@ internal static class Program {
             } else {
                 int directory = Array.IndexOf(args, "--game-dir");
                 if (directory < 0 || directory + 1 >= args.Length)
-                    throw new InvalidOperationException("请先选择游戏目录。");
+                    throw new ActionNoticeException("请先选择游戏目录。");
                 RuntimeSettings.GameDirectory = Path.GetFullPath(args[directory + 1]);
                 int profile=Array.IndexOf(args,"--runtime-profile");
                 if(profile<0 || profile+1>=args.Length)throw new InvalidOperationException("缺少本机运行结构资料，请更新完整修改器。");
@@ -387,7 +387,9 @@ internal static class Program {
                 result = Engine.Run(action, amount, country);
             }
         } catch (Exception ex) {
-            exit = 1; result = new Dictionary<string, object> { {"success", false}, {"error", ex.Message} };
+            exit = 1; result = new Dictionary<string, object> {
+                {"success", false}, {"error", ex.Message}, {"notice", ex is ActionNoticeException}
+            };
         }
         int output = Array.IndexOf(args, "--report");
         if (output >= 0 && output + 1 < args.Length)

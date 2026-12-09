@@ -223,17 +223,16 @@ class Training(ttk.Frame):
         self.gate.show('读取人物培养未完成：' + message)
 
     def saves_loaded(self, saves):
-        old = self.context['path'] if self.context else None
-        self.saves = [s for s in saves if not s.get('error')]
+        self.saves = saves
         self.loaded = True
-        self.savebox['values'] = [('%d号' % s['slot'] if s['manual'] else '自动%d（只读）' % (s['slot'] - 5000))
-                                  + ' | ' + s['time'] + ' | %d张' % s['count'] for s in self.saves]
-        if not self.saves:
-            self.invalidate()
-            self.loaded = True
-            self.owner.status.configure(text='没有找到可读取的存档。')
+        self.savebox['values'] = engine.save_options(saves)
+        if not saves:
+            self.savebox.set('')
+            message = '没有找到存档。请在游戏中保存，或检查设置里的存档目录。'
+            self.save_failed(message)
+            self.owner.record_error('刷新培养存档', message, dict(save_files_found=0))
             return
-        index = next((i for i, s in enumerate(self.saves) if s['path'] == old), 0)
+        index = min(range(len(saves)), key=lambda i: (bool(saves[i].get('error')), not saves[i]['manual']))
         self.savebox.current(index)
         self.load_selected()
 
@@ -241,17 +240,24 @@ class Training(ttk.Frame):
         index = self.savebox.current()
         if index < 0 or self.owner.busy:
             return
-        path = self.saves[index]['path']
+        save = self.saves[index]
         self.context = None
         self.update_actions()
-        self.owner.run(lambda: training.inspect(path), self.context_loaded, '正在读取人物培养与餐券进度…', self.load_failed)
+        self.owner.run(lambda: engine.inspect_listed_save(save, training.inspect),
+                       self.context_loaded, '正在读取人物培养与餐券进度…', self.save_failed,
+                       error_details=engine.save_error_details(save))
+
+    def save_failed(self, message):
+        self.context, self.rows = None, []
+        self.filter()
+        self.source_hint.set(message)
 
     def context_loaded(self, context):
         self.context = context
         self.source_hint.set('当前名单来自存档。培养修改须重新读档；餐券指定会另外核对当前游戏。')
         self.rows = context['training_cards']
         self.filter()
-        self.owner.status.configure(text='%d号存档 · 人物培养与餐券故事已读取。' % context['slot'])
+        self.owner.status.configure(text='%s · 人物培养与餐券故事已读取。' % engine.save_title(context))
         self.update_actions()
 
     def filter(self):
@@ -366,21 +372,23 @@ class Training(ttk.Frame):
             messagebox.showerror('数值无效', '请设置比当前值更高的整数，最高%d。' % cap, parent=self)
             return
         target = row['character'] if kind == 'star' else row['id']
-        slot, path, sha = self.context['slot'], self.context['path'], self.context['sha']
+        context = self.context
         detail = ('人物★：%d → %d\n同一人物所有版本共享；本级经验将清零。' % (before, value)
                   if kind == 'star' else '这张卡的强化：+%d → +%d\n不增加卡牌总数。' % (before, value))
-        if not messagebox.askyesno('确认培养修改', '%d号存档\n%s\n\n%s\n\n先备份，再写入。完成后须重新读档，'
-                                  '请勿从旧画面保存覆盖。' % (slot, target, detail), parent=self):
+        if not messagebox.askyesno('确认培养修改', '%s（%s）\n%s\n\n%s\n\n先备份，再写入。完成后须重新读档，'
+                                  '请勿从旧画面保存覆盖。' %
+                                  (engine.save_title(context), context['time'], target, detail), parent=self):
             return
-        self.owner.run(lambda: training.apply(path, kind, target, value, sha), self.applied,
-                       '正在备份并修改人物培养…')
+        self.owner.run(lambda: training.apply(context['path'], kind, target, value, context['sha']), self.applied,
+                       '正在备份并修改人物培养…', error_details=engine.save_error_details(context))
 
     def applied(self, report):
         self.owner.backup = report['backup']
-        self.owner.log(dict(report, time=datetime.datetime.now().isoformat(timespec='seconds')))
+        save_time = self.context['time']
+        self.owner.log(dict(report, time=datetime.datetime.now().isoformat(timespec='seconds'), save_time=save_time))
         self.owner.refresh_history()
         self.owner.cards.invalidate()
-        messagebox.showinfo('培养修改已完成', '%s：%s → %s\n\n请重新读取%d号存档，'
+        messagebox.showinfo('培养修改已完成', '%s：%s → %s\n\n请按保存时间 %s 重新读档，'
                             '再打开编队查看数值。\n原档已备份，可在“记录与备份”中找到。' %
-                            (report['target'], report['before'], report['after'], report['slot']), parent=self)
+                            (report['target'], report['before'], report['after'], save_time), parent=self)
         self.load_selected()

@@ -5,6 +5,7 @@ from pathlib import Path
 import engine
 import app_paths
 import settings
+from operation_errors import helper_error
 
 
 def _invoke(args):
@@ -19,7 +20,7 @@ def _invoke(args):
             raise ValueError('运行组件未返回状态，请检查 Windows 运行环境后重新打开程序。')
         data = json.loads(report.read_text(encoding='utf-8-sig'))
         if not data.get('success'):
-            raise ValueError(data.get('error', '读取失败，请刷新。'))
+            raise helper_error(data, data.get('error', '读取失败，请刷新。'))
         return data
 
 

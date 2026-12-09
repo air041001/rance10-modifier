@@ -272,7 +272,61 @@ def check(app, options):
     assert state['helper'] and state['instructions']
     assert all(sizes == geometry[0] for sizes in geometry)
     check_new_ui(app, state)
+    check_error_popup(app)
+    state['error_popup'] = True
     Path(options.output).write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def check_error_popup(app):
+    from tkinter import ttk
+    import settings
+
+    def wait_for_result():
+        deadline = time.monotonic() + 10
+        while app.busy:
+            app.update()
+            assert time.monotonic() < deadline, 'Error test did not finish'
+            time.sleep(.02)
+
+    def children(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from children(child)
+
+    pool_error = '未找到两部独立的随机宝箱卡池检查（应匹配2处，实际1处）。'
+    with tempfile.TemporaryDirectory(prefix='rance10-popup-') as folder:
+        with patch.object(app_paths, 'ERROR_FILE', Path(folder) / 'error.txt'), \
+                patch.object(app, 'clipboard_clear'), patch.object(app, 'clipboard_append') as copy, \
+                patch.object(app.numbers.loot_session, 'configure', side_effect=ValueError(pool_error)):
+            app.numbers.loot_unique_button.invoke()
+            wait_for_result()
+            dialog = app.error_dialog
+            dialog.attributes('-alpha', 0)
+            app.update()
+            assert app.grab_current() == dialog
+            buttons = {child.cget('text'): child for child in children(dialog) if isinstance(child, ttk.Button)}
+            assert all(button.winfo_ismapped() for button in buttons.values())
+            buttons['复制报错信息'].invoke()
+            info = json.loads(copy.call_args.args[0])
+            assert info['message'] == pool_error and info['treasure_options']['unique']
+            buttons['关闭'].invoke()
+            assert not dialog.winfo_exists() and app.grab_current() is None
+
+            # The isolated game path cannot match a running instance. Exercise
+            # the bundled helper and UI without loading a profile or touching a save.
+            with patch('engine.check_live_version', return_value=Path(folder) / 'profile.json'), \
+                    patch.object(settings, 'game_dir', return_value=Path(folder)):
+                app.numbers.refresh()
+                wait_for_result()
+            assert '请先启动同目录的兰斯10' in app.numbers.connection.cget('text')
+            assert '请先启动同目录的兰斯10' in app.status.cget('text')
+            assert app.error_dialog == dialog and not dialog.winfo_exists()
+            assert app.last_error['message'] == pool_error
+
+            with patch('runtime.run', side_effect=ValueError('测试静默连接')):
+                app.numbers.refresh(popup=False)
+                wait_for_result()
+            assert app.error_dialog == dialog and not dialog.winfo_exists()
 
 
 def check_new_ui(app, state):

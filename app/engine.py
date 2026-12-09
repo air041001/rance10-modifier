@@ -1,5 +1,6 @@
 """Local Rance 10 v8 save editor. No network and no runtime memory writes."""
 from pathlib import Path
+from collections import Counter
 import bisect
 import copy
 import datetime
@@ -21,6 +22,8 @@ SAVE_DIR = settings.save_dir()
 BACKUP_DIR = settings.backup_dir()
 ORG_NAMES = ['', '主人公', '利萨斯', '赫尔曼', '赛斯', '自由都市', 'JAPAN', '其他', '亚人', '怪物', '神魔']
 CARD_KINDS = {0: '人物', 5: '通用', 10: '物品'}
+# SceneLoad scans these IDs. Its visible numbering is separate from the file ID.
+MANUAL_SLOT_COUNT = 999
 
 
 def configure():
@@ -400,22 +403,64 @@ def list_saves(save_dir=None):
     save_dir = Path(save_dir) if save_dir is not None else settings.save_dir()
     result = []
     for path in Path(save_dir).glob('LocalSave*.asd'):
-        if not re.fullmatch(r'LocalSave\d+\.asd', path.name):
+        match = re.fullmatch(r'LocalSave(\d+)\.asd', path.name)
+        if not match:
             continue
-        mtime = 0
+        slot = int(match[1])
+        row = dict(path=str(path), slot=slot, time='', comment='', count=0,
+                   manual=slot < 5000, game_number=None)
         try:
-            mtime = path.stat().st_mtime
             s = parse(path.read_bytes(), str(path))
             m = metadata(s)
-            count = len(collection(s)[2])
-            result.append(dict(path=str(path), slot=m['slot'], time=m['time'], comment=m['comment'],
-                               count=count, manual=m['slot'] < 5000, mtime=mtime))
+            row.update(time=m['time'], comment=m['comment'])
+            row['count'] = len(collection(s)[2])
         except FileNotFoundError:
             continue  # The game may replace a save between directory scan and read.
         except Exception as exc:
-            result.append(dict(path=str(path), slot=-1, time='', comment=str(exc), count=0,
-                               manual=False, mtime=mtime, error=True))
-    return sorted(result, key=lambda x: x['mtime'], reverse=True)
+            row['error'] = str(exc) or type(exc).__name__
+        result.append(row)
+    result.sort(key=lambda row: (row['time'], -row['slot']), reverse=True)
+    manual = [row for row in result if row['slot'] < MANUAL_SLOT_COUNT
+              and Path(row['path']).name == 'LocalSave%02d.asd' % row['slot']]
+    # The game assigns count - index after sorting by the saved timestamp.
+    # An unreadable timestamp or a tie makes the corresponding rank uncertain.
+    if all(re.fullmatch(r'\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}', row['time']) for row in manual):
+        counts = Counter(row['time'] for row in manual)
+        for index, row in enumerate(manual):
+            if counts[row['time']] == 1:
+                row['game_number'] = len(manual) - index
+    return result
+
+
+def save_title(row):
+    if not row['manual']:
+        return '自动存档（只读）'
+    number = row.get('game_number')
+    return '%d号存档' % number if number is not None else '手动存档'
+
+
+def save_options(rows):
+    labels = []
+    for row in rows:
+        parts = [save_title(row), row['time'], '无法读取' if row.get('error') else '%d张' % row['count'],
+                 row['comment'].replace('\n', ' ')]
+        labels.append(' | '.join(part for part in parts if part))
+    duplicates = Counter(labels)
+    # ttk selects by label, so keep otherwise identical entries distinguishable.
+    return [label if duplicates[label] == 1 else label + ' | ' + Path(row['path']).name
+            for label, row in zip(labels, rows)]
+
+
+def save_error_details(row):
+    return dict(save_file=Path(row['path']).name, save_time=row['time'], game_number=row.get('game_number'))
+
+
+def inspect_listed_save(row, inspect):
+    if row.get('error'):
+        raise ValueError(row['error'])
+    context = inspect(row['path'])
+    context['game_number'] = row['game_number'] if context['time'] == row['time'] else None
+    return context
 
 
 def suggest(context, target=200, selected=()):

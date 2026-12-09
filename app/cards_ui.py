@@ -253,17 +253,15 @@ class Cards(ttk.Frame):
 
     def saves_loaded(self, saves):
         self.loaded = True
-        self.saves = [s for s in saves if not s.get('error')]
-        labels = []
-        for s in self.saves:
-            name = '%d号' % s['slot'] if s['manual'] else '自动%d（只读）' % (s['slot'] - 5000)
-            labels.append('%s | %s | %d张 | %s' % (name, s['time'], s['count'], s['comment'].replace('\n', ' ')))
-        self.savebox['values'] = labels
-        if not labels:
-            self.context = None
-            self.owner.status.configure(text='没有找到可用存档，请先在游戏中保存。')
+        self.saves = saves
+        self.savebox['values'] = engine.save_options(saves)
+        if not saves:
+            self.savebox.set('')
+            message = '没有找到存档。请在游戏中保存，或检查设置里的存档目录。'
+            self.save_failed(message)
+            self.owner.record_error('刷新卡牌存档', message, dict(save_files_found=0))
             return
-        idx = next((i for i, s in enumerate(self.saves) if s['manual']), 0)
+        idx = min(range(len(saves)), key=lambda i: (bool(saves[i].get('error')), not saves[i]['manual']))
         self.savebox.current(idx)
         self.load_selected()
 
@@ -271,19 +269,31 @@ class Cards(ttk.Frame):
         idx = self.savebox.current()
         if idx < 0 or self.owner.busy:
             return
+        save = self.saves[idx]
         self.context = None
         self.selected.clear()
-        self.owner.run(lambda: engine.inspect(self.saves[idx]['path']), self.context_loaded, '正在读取目标存档的卡牌…', self.load_failed)
+        self.owner.run(lambda: engine.inspect_listed_save(save, engine.inspect),
+                       self.context_loaded, '正在读取目标存档的卡牌…', self.save_failed,
+                       error_details=engine.save_error_details(save))
+
+    def save_failed(self, message):
+        self.context, self.visible, self.active, self.preview_photo = None, [], None, None
+        self.selected.clear()
+        self.tree.delete(*self.tree.get_children())
+        self.gallery.set_cards([], set())
+        self.title.configure(text='无法读取目标存档')
+        self.preview.configure(image='')
+        self.details.configure(text='')
+        self.count_text.set('请选择其他存档或刷新列表')
+        self.hint.configure(text=message)
+        self.update_actions()
 
     def context_loaded(self, context):
         self.context, self.selected, self.active = context, set(), None
         self.goal_spin.configure(to=len(context['cards']))
         self.only_selected.set(False)
-        if context['manual']:
-            text = '目标：%d号（%s）。添加后请重新读取这个存档；游玩中未保存的进度不在这里。' % (context['slot'], context['time'])
-        else:
-            text = '自动存档仅供查看。请保存到空的手动存档位，再点“刷新存档”。'
-        self.hint.configure(text=text)
+        if not context['manual']:
+            self.hint.configure(text='自动存档仅供查看。请在游戏里新建手动存档，再点“刷新存档”。')
         self.filter()
         if self.visible:
             self.detail(self.visible[0])
@@ -518,8 +528,8 @@ class Cards(ttk.Frame):
             after = c['count'] + (-len(self.selected) if self.removing() else len(self.selected))
             self.count_text.set('存档 %d 张  ·  已选 %d 张  →  %d 张' % (c['count'], len(self.selected), after))
             if c['manual']:
-                self.hint.configure(text='目标：%d号（%s）。%s后请重新读取这个存档；游玩中未保存的进度不在这里。' %
-                    (c['slot'], c['time'], '删除' if self.removing() else '添加'))
+                self.hint.configure(text='目标为%s（%s）。修改后请按保存时间重新读档。' %
+                    (engine.save_title(c), c['time']))
 
     def apply(self):
         if not self.context or self.owner.busy or not self.selected:
@@ -535,29 +545,31 @@ class Cards(ttk.Frame):
             note = '\n\n清除培养、餐券和个人事件记录：' + '、'.join(cleared) if cleared else ''
             if remaining:
                 note += '\n\n以下人物仍有其他版本，人物数据继续保留：' + '、'.join(remaining)
-            if not messagebox.askyesno('确认删除卡牌', '从%d号存档删除以下卡牌：\n\n%s\n\n'
+            if not messagebox.askyesno('确认删除卡牌', '从%s（%s）删除以下卡牌：\n\n%s\n\n'
                     '该版本的重复强化一并删除，出战位置会解除。%s\n\n'
-                    '原档会自动备份。确认删除？' % (c['slot'], preview, note), parent=self):
+                    '原档会自动备份。确认删除？' % (engine.save_title(c), c['time'], preview, note), parent=self):
                 return
-            self.owner.run(lambda: card_removal.apply(c['path'], ids, c['sha']), self.applied, '正在备份、删除并校验存档…')
+            self.owner.run(lambda: card_removal.apply(c['path'], ids, c['sha']), self.applied, '正在备份、删除并校验存档…',
+                           error_details=engine.save_error_details(c))
         else:
-            self.owner.run(lambda: engine.apply(c['path'], ids, c['sha']), self.applied, '正在备份、添加并校验存档…')
+            self.owner.run(lambda: engine.apply(c['path'], ids, c['sha']), self.applied, '正在备份、添加并校验存档…',
+                           error_details=engine.save_error_details(c))
 
     def applied(self, report):
         self.owner.training.invalidate()
         self.owner.backup = report['backup']
         removed = report.get('action') == 'remove_cards'
         self.owner.log(dict(action='remove_cards' if removed else 'cards', time=datetime.datetime.now().isoformat(timespec='seconds'),
-                            slot=self.context['slot'], before=report['before_count'], after=report['after_count'],
+                            slot=self.context['slot'], save_time=self.context['time'], before=report['before_count'], after=report['after_count'],
                             backup=report['backup'], cards=[x['card'] for x in report['cards']],
                             cleared_characters=report.get('removed_characters', [])))
         self.owner.refresh_history()
         self.selected.clear()
-        slot = self.context['slot']
+        save_time = self.context['time']
         extra = '\n\n读档后进入一次编队刷新属性；已经生成的据点任务列表需等游戏下次生成时重新判断。' if removed else ''
         if removed and report.get('removed_characters'):
             extra += '\n\n已清除人物数据：' + '、'.join(report['removed_characters'])
-        messagebox.showinfo('卡牌已删除' if removed else '卡牌已添加', '%d → %d张\n\n请退出再进入游戏读档菜单，重新读取%d号。\n'
+        messagebox.showinfo('卡牌已删除' if removed else '卡牌已添加', '%d → %d张\n\n请重新打开游戏的读档菜单，按保存时间 %s 读取。\n'
                             '直接在旧游戏画面中保存，会把旧数据写回来。\n\n原档已备份，可在“记录与备份”查看。' %
-                            (report['before_count'], report['after_count'], slot) + extra, parent=self)
+                            (report['before_count'], report['after_count'], save_time) + extra, parent=self)
         self.load_selected()

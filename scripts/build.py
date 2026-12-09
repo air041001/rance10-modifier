@@ -25,7 +25,7 @@ def native():
                     '/r:System.Windows.Forms.dll', '/r:System.Core.dll',
                     str(ROOT / 'native/LiveValues.cs'), str(ROOT / 'native/FoodSelector.cs'),
                     str(ROOT / 'native/RuntimeProfile.cs'), str(ROOT / 'native/BattleResults.cs'),
-                    str(ROOT / 'native/LootSelector.cs')], check=True)
+                    str(ROOT / 'native/LootSelector.cs'), str(ROOT / 'native/ActionNoticeException.cs')], check=True)
 
 
 def licenses():

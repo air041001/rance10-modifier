@@ -175,7 +175,7 @@ internal static class FoodSelector {
     }
     static uint CodeBase(Connection c, GlobalsPage page) {
         byte[] bounds = c.Read(page.Context + 140, 8);
-        if (bounds == null) throw new InvalidOperationException("游戏正在切换画面，请稍后重试。");
+        if (bounds == null) throw new ActionNoticeException("游戏正在切换画面，请稍后重试。");
         uint start = BitConverter.ToUInt32(bounds, 0), end = BitConverter.ToUInt32(bounds, 4);
         if (start < 0x10000 || end <= start || end - start != c.Profile.CodeLength)
             throw new InvalidOperationException("餐券筛选程序与适配版本不一致。");
@@ -208,7 +208,7 @@ internal static class FoodSelector {
         using (var paused = new PausedGame(connection.Process)) {
             if (!Engine.SameGlobals(page, Engine.CheckGlobals(connection, page.Owner)) ||
                 CodeBase(connection, page) != codeBase)
-                throw new InvalidOperationException("游戏正在换档，本次未修改。");
+                throw new ActionNoticeException("游戏正在换档，本次未修改。");
             if (replacement == patch && !CurrentTarget())
                 throw new InvalidOperationException("游戏人物刚刚变化，本次未指定，请重新读取。");
             byte[] pointer = connection.Read(page.Context + 136, 4);
@@ -216,7 +216,7 @@ internal static class FoodSelector {
             uint ip = BitConverter.ToUInt32(pointer, 0);
             // Includes the surrounding finder, rather than only the lambda body.
             if (ip >= codeBase + connection.Profile.Food.GuardStart && ip < codeBase + connection.Profile.Food.GuardEnd)
-                throw new InvalidOperationException("正在生成餐券候选，请回到稳定画面后重试。");
+                throw new ActionNoticeException("正在生成餐券候选，请回到稳定画面后重试。");
             // Check callers too: a lambda can currently be inside a getter/HLL.
             // CIntStack is a vtable, top index, and 256 inline return offsets.
             byte[] stack = connection.Read(page.Context + 188, 8);
@@ -229,7 +229,7 @@ internal static class FoodSelector {
             for (int index = 0; index <= top; index++) {
                 uint caller = BitConverter.ToUInt32(returns, index * 4);
                 if (caller >= connection.Profile.Food.GuardStart && caller < connection.Profile.Food.GuardEnd)
-                    throw new InvalidOperationException("正在生成餐券候选，请回到稳定画面后重试。");
+                    throw new ActionNoticeException("正在生成餐券候选，请回到稳定画面后重试。");
             }
             uint address = codeBase + Offset;
             byte[] before = connection.Read(address, Length);
@@ -288,17 +288,17 @@ internal static class FoodSelector {
                 throw new InvalidOperationException("餐券指定改变了筛选函数以外的代码，没有修改。");
             character = (string)command["character"];
             if (connection.Process.Id != Convert.ToInt32(command["pid"]) || connection.Session != Convert.ToInt64(command["session"]))
-                throw new InvalidOperationException("游戏已重新启动，请重新读取人物。");
+                throw new ActionNoticeException("游戏已重新启动，请重新读取人物。");
             var vm = new VmPages(connection, globals);
             targetHandle = Convert.ToInt32(command["character_handle"]);
             targetPage = Convert.ToUInt32(command["character_page"]);
             if (!vm.Characters().Contains(targetHandle) || vm.Pointer(targetHandle) != targetPage)
-                throw new InvalidOperationException("游戏正在换档，请重新读取人物。");
+                throw new ActionNoticeException("游戏正在换档，请重新读取人物。");
             int[] value=vm.Record(targetHandle,"Character"),story=vm.Record(value[5],"FoodTicketEvent");
             targetNameHandle = value[0]; targetStringPage = vm.Pointer(targetNameHandle);
             if (vm.Text(targetNameHandle) != character || vm.Text(story[0]) != character ||
                 vm.Text(story[2]) != (string)command["story_key"] || story[1] != Convert.ToInt32(command["stage"]))
-                throw new InvalidOperationException("人物或故事进度刚刚改变，请重新读取。");
+                throw new ActionNoticeException("人物或故事进度刚刚改变，请重新读取。");
             int maximum = Convert.ToInt32(command["maximum"]);
             targetMaximum = maximum;
             targetStage = story[1];
@@ -383,7 +383,10 @@ internal static class FoodSelector {
                                 result["snapshot"] = snapshot;
                             }
                         } else throw new InvalidOperationException("未知餐券操作。");
-                    } catch (Exception ex) { result = State(false, true, ex.Message); }
+                    } catch (Exception ex) {
+                        result = State(false, true, ex.Message);
+                        result["notice"] = ex is ActionNoticeException;
+                    }
                     object requestId;
                     if (command.TryGetValue("request_id", out requestId)) result["request_id"] = requestId;
                     Emit(result);

@@ -426,7 +426,7 @@ def prepare(game):
             codepage = {'CP936': 936, 'CP932': 932}[catalog['source']['encoding']]
     except (OSError, ValueError, KeyError):
         pass
-    identity = hashlib.sha256(('%s:%s:%d:9' % (ain_hash, exe_hash, codepage)).encode()).hexdigest()
+    identity = hashlib.sha256(('%s:%s:%d:12' % (ain_hash, exe_hash, codepage)).encode()).hexdigest()
     folder = app_paths.CACHE_DIR / 'live-profiles'
     target = folder / (identity + '.json')
     if target.is_file():

@@ -12,6 +12,7 @@ import app_paths
 import character_data
 import engine
 import settings
+from operation_errors import ActionNotice, helper_error
 
 OPS = dict(PUSH=0, POP=1, REF=2, PUSHGLOBALPAGE=4, PUSHLOCALPAGE=5,
            NOT=7, GTE=22, EQUALE=24, ASSIGN=25, DUP2=41, IFZ=45,
@@ -172,7 +173,7 @@ class Session:
                 self.state = state
             if not state.get('success'):
                 self.events.put((self.process, state))
-                raise ValueError(state.get('message', '餐券指定未完成。'))
+                raise helper_error(state, state.get('message', self.label + '操作未完成。'))
             return state
 
     def inspect(self):
@@ -184,11 +185,15 @@ class Session:
         snapshot = self.request(dict(action='probe'))['snapshot']
         context = live_context(snapshot)
         rows = [row for row in context['training_cards'] if row['character'] == character]
-        engine.require(rows, '当前游戏未持有“%s”的人物卡，请读取当前游戏人物。' % character)
+        if not rows:
+            raise ActionNotice('当前游戏未持有“%s”的人物卡，请读取当前游戏人物。' % character)
         story = rows[0]['story']
         engine.require(story is not None, '本机游戏数据中未找到此人物的餐券故事，请选择有故事的人物。')
-        engine.require(story['maximum'] > 0, '“%s”没有可播放的餐券故事。' % character)
-        engine.require(not story['finished'], '“%s”的餐券故事已完成。' % character)
+        if story['maximum'] == 0:
+            raise ActionNotice('“%s”没有可播放的餐券故事。' % character)
+        engine.require(story['maximum'] > 0, '餐券故事总数无效。')
+        if story['finished']:
+            raise ActionNotice('“%s”的餐券故事已完成。' % character)
         target = next(row for row in snapshot['characters'] if row['name'] == character)
         patch = make_code(target['handle'], target['story_handle'], base64.b64decode(snapshot['source_code']), snapshot['profile'])
         state = self.request(dict(action='arm', character=character, character_handle=target['handle'],

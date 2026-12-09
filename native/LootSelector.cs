@@ -27,7 +27,7 @@ internal static class LootSelector {
 
     static uint CodeBase(Connection c, GlobalsPage page) {
         byte[] bounds=c.Read(page.Context+140,8);
-        if(bounds==null)throw new InvalidOperationException("游戏正在切换画面，请稍后重试。");
+        if(bounds==null)throw new ActionNoticeException("游戏正在切换画面，请稍后重试。");
         uint start=BitConverter.ToUInt32(bounds,0),end=BitConverter.ToUInt32(bounds,4);
         if(start<0x10000 || end-start!=c.Profile.CodeLength)
             throw new InvalidOperationException("宝箱运行脚本需要重新读取。");
@@ -49,7 +49,7 @@ internal static class LootSelector {
     static void Write(GlobalsPage page,byte[][] expected,byte[][] replacement) {
         using(var paused=new PausedGame(connection.Process)) {
             if(!Engine.SameGlobals(page,Engine.CheckGlobals(connection,page.Owner)) || CodeBase(connection,page)!=codeBase)
-                throw new InvalidOperationException("游戏正在换档，请稍后重试。");
+                throw new ActionNoticeException("游戏正在换档，请稍后重试。");
             byte[] ip=connection.Read(page.Context+136,4),stack=connection.Read(page.Context+188,8);
             if(ip==null || stack==null || BitConverter.ToUInt32(stack,0)!=connection.Types["Stack"])
                 throw new InvalidOperationException("无法核对宝箱抽取的执行位置。");
@@ -57,14 +57,14 @@ internal static class LootSelector {
             int top=BitConverter.ToInt32(stack,4);
             if(top< -1 || top>255)throw new InvalidOperationException("游戏调用栈需要适配。");
             if(Guarded(current))
-                throw new InvalidOperationException("正在结算战斗或生成宝箱，返回稳定画面后再切换规则。");
+                throw new ActionNoticeException("正在结算战斗或生成宝箱，返回稳定画面后再切换规则。");
             byte[] returns=connection.Read(page.Context+196,(top+1)*4);
             if(returns==null)throw new InvalidOperationException("暂时无法核对游戏调用栈。");
             for(int i=0;i<=top;i++) {
                 uint caller=BitConverter.ToUInt32(returns,i*4);
                 // Check both script offsets and pointers into the VM code.
                 if(Guarded(caller))
-                    throw new InvalidOperationException("正在结算战斗或生成宝箱，返回稳定画面后再切换规则。");
+                    throw new ActionNoticeException("正在结算战斗或生成宝箱，返回稳定画面后再切换规则。");
             }
             // Verify every span before writing any span, while the game is paused.
             for(int i=0;i<entries.Count;i++) {
@@ -122,7 +122,7 @@ internal static class LootSelector {
             globals=Engine.Locate(connection,false).Globals;
             if(connection.Process.Id!=Convert.ToInt32(command["pid"]) || connection.Session!=Convert.ToInt64(command["session"]) ||
                 globals.Owner!=Convert.ToUInt32(command["global_owner"]))
-                throw new InvalidOperationException("游戏进度刚刚变化，请重新开启宝箱规则。");
+                throw new ActionNoticeException("游戏进度刚刚变化，请重新开启宝箱规则。");
             codeBase=CodeBase(connection,globals);
             allCards=Flag(command,"all_cards");unique=Flag(command,"unique");guaranteed=Flag(command,"guaranteed");
             if(!allCards && !unique && !guaranteed)throw new InvalidOperationException("宝箱规则参数无效。");
@@ -261,7 +261,10 @@ internal static class LootSelector {
                         else if(action=="cancel") {Cancel();result=State(true,true,"已恢复游戏原来的宝箱规则。");}
                         else if(action=="probe") result=Probe(command);
                         else throw new InvalidOperationException("未知宝箱操作。");
-                    } catch(Exception ex){result=State(false,true,ex.Message);}
+                    } catch(Exception ex){
+                        result=State(false,true,ex.Message);
+                        result["notice"]=ex is ActionNoticeException;
+                    }
                     object request; if(command.TryGetValue("request_id",out request))result["request_id"]=request;
                     Emit(result);
                 }

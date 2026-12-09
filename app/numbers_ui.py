@@ -164,7 +164,8 @@ class Numbers(ttk.Frame):
             self.loot_changed(data)
             self.owner.refresh_history()
         self.owner.run(lambda: self.loot_session.configure(all_cards, unique, guaranteed), done,
-                       '正在切换宝箱掉落规则…', failed)
+                       '正在切换宝箱掉落规则…', failed,
+                       error_details=dict(treasure_options=dict(all_cards=all_cards, unique=unique, guaranteed=guaranteed)))
 
     def cancel_loot(self):
         self.loot_all.set(False); self.loot_unique.set(False)
@@ -336,9 +337,9 @@ class Numbers(ttk.Frame):
             button.configure(state='normal' if (self.current or selected) and not busy else 'disabled')
         self.loot_cancel.configure(state='normal' if selected and not busy else 'disabled')
 
-    def refresh(self):
+    def refresh(self, *, popup=True):
         self.generation += 1
-        self.owner.run(runtime.run, self.read, '正在读取当前游戏数值…', self.failed)
+        self.owner.run(runtime.run, self.read, '正在读取当前游戏数值…', self.failed, popup=popup)
 
     def start_poll(self):
         self.after(5000, self.poll)

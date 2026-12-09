@@ -14,7 +14,8 @@ class NativeLootTests(unittest.TestCase):
             target=Path(tmp)/'check.exe'
             result=subprocess.run([str(compiler),'/nologo','/target:exe','/out:'+str(target),
                 '/r:System.Core.dll','/r:System.Web.Extensions.dll','/nowarn:0649',
-                str(root/'native/LootSelector.cs'),str(root/'tests/native_loot_harness.cs')],capture_output=True)
+                str(root/'native/LootSelector.cs'),str(root/'native/ActionNoticeException.cs'),
+                str(root/'tests/native_loot_harness.cs')],capture_output=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             result=subprocess.run([str(target)],capture_output=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -111,6 +111,39 @@ def evaluate(pool, chapter=1, all_cards=False, unique=False, owned=(), stock=(),
 
 
 class LootTests(unittest.TestCase):
+    def test_pool_checks_accept_equivalent_zero_count_branches(self):
+        for comparison, zero_is_true, compact, with_log in (
+                (24, True, False, True), (24, True, True, True),
+                (23, False, False, True), (None, False, True, False), (7, True, True, False)):
+            c = loot_code.Code()
+            c.local(8)
+            if comparison in (23, 24):
+                c.op(0, 0)
+            if comparison is not None:
+                c.op(comparison)
+            if compact:
+                c.jump(45 if zero_is_true else 46, 'resume')
+            else:
+                c.jump(46 if zero_is_true else 45, 'empty')
+                c.jump(44, 'resume')
+            c.label('empty')
+            if with_log:
+                c.op(65, 1)
+                c.op(48, 12)
+            c.op(0, 0)
+            c.op(47)
+            c.label('resume')
+            c.op(0, 1)
+            c.op(47)
+            raw = c.finish(0)
+            rows = loot_code.decode(raw, 0, len(raw))
+            positions = {at: i for i, (at, _, _) in enumerate(rows)}
+            self.assertEqual(loot_code.pool_checks(rows, positions, 12), [0])
+            other_count = [(at, op, [9] if index == 1 else args) for index, (at, op, args) in enumerate(rows)]
+            self.assertEqual(loot_code.pool_checks(other_count, positions, 12), [])
+            if with_log:
+                self.assertEqual(loot_code.pool_checks(rows, positions, 10), [])
+
     def test_patch_uses_retail_vm_instructions_without_shorthand_refs(self):
         import hashlib
         builder = loot_code.Code()

@@ -3,6 +3,7 @@ import json
 import os
 import uuid
 import app_paths
+from operation_errors import ActionNotice
 
 _current = None
 
@@ -27,7 +28,7 @@ def load():
 def game_dir():
     value = load().get('game_dir')
     if not value:
-        raise ValueError('请先在“设置”中选择游戏目录。')
+        raise ActionNotice('请先在“设置”中选择游戏目录。')
     return Path(value)
 
 

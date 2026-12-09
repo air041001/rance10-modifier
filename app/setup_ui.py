@@ -133,7 +133,7 @@ class Setup(ttk.Frame):
             self.library_status.configure(text='卡牌列表已补全，卡面补齐未完成：' + message + ' 可使用上方准备按钮重试。', foreground=RED)
         self.owner.run(lambda: assets.prepare_library(config['game_dir'], config.get('alice_path', ''),
                        False, self.owner.progress), self.library_ready,
-                       '正在从本机游戏补齐旧图鉴的卡面…', failed)
+                       '正在从本机游戏补齐旧图鉴的卡面…', failed, popup=False)
 
     def layout_actions(self, event=None):
         buttons = [self.local_button, self.download_button, self.character_button]
@@ -203,7 +203,7 @@ class Setup(ttk.Frame):
             if not Path(config['save_dir']).is_dir():
                 message = '目录已保存，可先连接实时功能。保存游戏后可在此目录读取存档，或手动选择已有存档目录。'
             self.feedback.configure(text=message, foreground=GREEN)
-            self.owner.numbers.refresh()
+            self.owner.numbers.refresh(popup=False)
         self.owner.run(work, done, '正在检查游戏与存档目录…', self.failed)
 
     def detect(self):

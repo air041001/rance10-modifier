@@ -42,7 +42,7 @@ def describe(ain):
                 (92,[0]),(21,[]),(25,[]),(1,[])]
     sites = [i for i in range(len(body)-len(expected))
              if [(o,a) for _,o,a in body[i:i+len(expected)]]==expected]
-    engine.require(len(sites)==1, '未找到独立的宝箱概率判定。')
+    engine.require(len(sites)==1, '未找到独立的宝箱概率判定（战斗结算中匹配到%d处）。' % len(sites))
     i = sites[0]; start = body[i][0]; end = body[i+len(expected)][0]
     guard = body[i-11:i]
     # Only the random branch is replaced. The original force-no-treasure path

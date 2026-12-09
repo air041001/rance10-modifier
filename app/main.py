@@ -2,17 +2,20 @@ import ctypes
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import traceback
 import webbrowser
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk
 import engine
 import app_paths
 import settings
-from game_profile import VERSION
+import save_compat
+from operation_errors import ActionNotice
+from game_profile import GAME_HASHES, VERSION
 from setup_ui import Setup
 from gallery import Images
 from numbers_ui import Numbers
@@ -35,6 +38,8 @@ class App(tk.Tk):
         if icon.is_file():
             self.iconbitmap(default=str(icon))
         self.busy, self.backup = False, None
+        self.last_error = None
+        self.error_dialog = None
         self._connected = False
         self.mailbox = queue.Queue()
         self.progress_mailbox = queue.Queue()
@@ -109,6 +114,7 @@ class App(tk.Tk):
         self.top = tk.BooleanVar(value=False)
         ttk.Checkbutton(footer, text='保持窗口在最前', variable=self.top,
                          command=lambda: self.attributes('-topmost', self.top.get())).pack(side='right')
+        self.copy_error_button = ttk.Button(footer, text='复制报错信息', command=self.copy_error)
         self.status.bind('<Configure>', lambda e: self.status.configure(wraplength=max(1, e.width)))
         tk.Frame(workspace, bg=LINE, height=1).pack(side='bottom', fill='x')
         self.tabs.pack(fill='both', expand=True)
@@ -119,7 +125,7 @@ class App(tk.Tk):
         if not settings.load().get('game_dir'):
             self.tabs.select(self.setup)
         elif auto_connect:
-            self.after(250, self.numbers.refresh)
+            self.after(250, lambda: self.numbers.refresh(popup=False))
             self.after(750, self.setup.repair_existing_library)
         if auto_connect:
             self.numbers.start_poll()
@@ -216,12 +222,12 @@ class App(tk.Tk):
                     elif r.get('action') == 'loot':
                         summary = '宝箱规则：' + '、'.join(name for key, name in [('guaranteed', '胜利必掉落'), ('all_cards', '当前部全掉落'), ('unique', '不重复')]
                                                         if r.get(key))
-                    elif r.get('action') == 'cards':
-                        summary = '%s号存档加卡：%s → %s张\n    %s' % (r['slot'], r['before'], r['after'], '、'.join(r['cards']))
-                    elif r.get('action') == 'remove_cards':
-                        summary = '%s号存档删卡：%s → %s张\n    %s' % (r['slot'], r['before'], r['after'], '、'.join(r['cards']))
+                    elif r.get('action') in ['cards', 'remove_cards']:
+                        summary = '%s · %s：%s → %s张\n    %s' % (self.history_save(r),
+                            '加卡' if r['action'] == 'cards' else '删卡',
+                            r['before'], r['after'], '、'.join(r['cards']))
                     elif r.get('action') in ['star', 'enhancement']:
-                        summary = '%s号存档 · %s · %s：%s → %s' % (r['slot'], r['target'],
+                        summary = '%s · %s · %s：%s → %s' % (self.history_save(r), r['target'],
                                    '人物★' if r['action'] == 'star' else '同卡强化', r['before'], r['after'])
                     else:
                         continue
@@ -235,6 +241,11 @@ class App(tk.Tk):
         self.history.insert('1.0', content)
         self.history.configure(state='disabled')
         self.numbers.set_recent(recent)
+
+    @staticmethod
+    def history_save(record):
+        time = record.get('save_time')
+        return '存档（保存于%s）' % time if time else '存档'
 
     def open_backup(self):
         path = Path(self.backup) if self.backup else settings.backup_dir()
@@ -275,7 +286,85 @@ class App(tk.Tk):
     def progress(self, message):
         self.progress_mailbox.put(message)
 
-    def run(self, action, success, text, failure=None):
+    def record_error(self, operation, message, details=None):
+        # Keep paths and stack traces out of text intended for public feedback.
+        shared = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\r\n]+", '[路径已省略]', message)
+        self.last_error = dict(modifier_version=VERSION, operation=operation.removeprefix('正在').rstrip('…'), message=shared)
+        if details:
+            self.last_error.update(details)
+            if 'save_file' in details or 'save_files_found' in details:
+                self.last_error['save_directory_exists'] = os.path.isdir(settings.save_dir())
+        self.status.configure(text=message, foreground=RED)
+        self.copy_error_button.pack(side='right', padx=(8, 12))
+
+    def copy_error(self, report=None, notice=None):
+        if report is None:
+            report = self.last_error
+        if not report:
+            return
+        report = dict(report)
+        files = {}
+        try:
+            game = settings.game_dir()
+        except ValueError:
+            game = None
+        if game is not None:
+            for name in GAME_HASHES:
+                try:
+                    files[name] = save_compat.file_hash(game / name)
+                except OSError:
+                    continue
+        if files:
+            report['game_file_sha256'] = files
+        self.clipboard_clear()
+        self.clipboard_append(json.dumps(report, ensure_ascii=False, indent=2))
+        target = self.status if notice is None else notice
+        target.configure(text='报错信息已复制，可以粘贴到反馈中。', foreground=GREEN)
+
+    def show_error(self, message):
+        if self.error_dialog is not None and self.error_dialog.winfo_exists():
+            self.error_dialog.destroy()
+        report = self.last_error
+        dialog = self.error_dialog = tk.Toplevel(self)
+        dialog.withdraw()
+        dialog.title('操作未完成')
+        dialog.transient(self)
+        dialog.resizable(False, False)
+
+        body = ttk.Frame(dialog, padding=(20, 16))
+        body.pack(fill='both', expand=True)
+        ttk.Label(body, text=report['operation'], style='CardTitle.TLabel').pack(anchor='w', pady=(0, 10))
+        error_box = ttk.Frame(body)
+        error_box.pack(fill='x')
+        error_text = tk.Text(error_box, width=47, height=5, wrap='word', font=(FONT, 10),
+                             background=SURFACE, foreground=TEXT, relief='flat', padx=8, pady=8)
+        scroll = ttk.Scrollbar(error_box, orient='vertical', command=error_text.yview)
+        error_text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        error_text.pack(side='left', fill='both', expand=True)
+        error_text.insert('1.0', message)
+        error_text.configure(state='disabled')
+        notice = ttk.Label(body, text='可复制这次报错并粘贴到反馈中。', style='Hint.TLabel')
+        notice.pack(anchor='w', pady=(10, 12))
+        actions = ttk.Frame(body)
+        actions.pack(fill='x')
+        ttk.Button(actions, text='关闭', command=dialog.destroy).pack(side='right')
+        copy_button = ttk.Button(actions, text='复制报错信息', style='Primary.TButton',
+                                 command=lambda: self.copy_error(report, notice))
+        copy_button.pack(side='right', padx=(0, 8))
+        dialog.bind('<Escape>', lambda event: dialog.destroy())
+
+        dialog.update_idletasks()
+        width, height = min(dialog.winfo_reqwidth(), self.winfo_width()), dialog.winfo_reqheight()
+        x = self.winfo_rootx() + (self.winfo_width() - width) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - height) // 2
+        dialog.geometry(f'{width}x{height}+{x}+{y}')
+        dialog.deiconify()
+        ui_theme.apply_window_theme(dialog)
+        dialog.grab_set()
+        copy_button.focus_set()
+
+    def run(self, action, success, text, failure=None, *, error_details=None, popup=True):
         if self.busy:
             return
         self.busy = True
@@ -283,9 +372,11 @@ class App(tk.Tk):
         self.update_actions()
         def worker():
             try:
-                self.mailbox.put((success, action(), None, None))
+                self.mailbox.put((success, action(), None, None, None, False))
+            except ActionNotice as exc:
+                self.mailbox.put((failure, str(exc), None, text, None, False))
             except Exception as exc:
-                self.mailbox.put((failure, str(exc), traceback.format_exc(), text))
+                self.mailbox.put((failure, str(exc) or type(exc).__name__, traceback.format_exc(), text, error_details, popup))
         threading.Thread(target=worker, daemon=True).start()
 
     def drain(self):
@@ -297,15 +388,21 @@ class App(tk.Tk):
         while not self.progress_mailbox.empty():
             self.status.configure(text=self.progress_mailbox.get(), foreground=MUTED)
         while not self.mailbox.empty():
-            callback, data, trace, operation = self.mailbox.get()
+            callback, data, trace, operation, details, popup = self.mailbox.get()
             self.busy = False
-            if trace:
-                app_paths.ERROR_FILE.write_text(trace, encoding='utf-8-sig')
-                self.status.configure(text=data, foreground=RED)
+            if operation is not None:
+                if trace:
+                    try:
+                        app_paths.ERROR_FILE.write_text(trace, encoding='utf-8-sig')
+                    except OSError:
+                        pass
+                    self.record_error(operation, data, details)
+                else:
+                    self.status.configure(text=data, foreground=MUTED)
                 if callback:
                     callback(data)
-                else:
-                    messagebox.showerror('操作未完成', data, parent=self)
+                if popup:
+                    self.show_error(data)
             else:
                 self.status.configure(text='已完成。', foreground=GREEN)
                 callback(data)

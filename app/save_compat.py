@@ -266,6 +266,12 @@ def report(game):
         info['food_selector_supported'] = live.get('Food') is not None
         if live.get('FoodError'):
             info['food_selector_status'] = live['FoodError']
+        info['treasure_selector_supported'] = live.get('Loot') is not None
+        info['guaranteed_treasure_supported'] = live.get('Drop') is not None
+        if live.get('LootError'):
+            info['treasure_selector_status'] = live['LootError']
+        if live.get('DropError'):
+            info['guaranteed_treasure_status'] = live['DropError']
         info['live_engine_check'] = '连接时识别实际运行引擎和脚本'
     except (ValueError, OSError) as exc:
         info['live_script_supported'] = False
